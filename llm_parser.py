@@ -16,7 +16,7 @@ MAX_RESUME_CHARS = 10_000
 
 
 class LLMParser:
-    def __init__(self, api_key: str, model: str = "llama-3.1-8b-instant"):
+    def __init__(self, api_key: str, model: str = "openai/gpt-oss-20b"):
         self.client = Groq(api_key=api_key)
         self.model = model
 
@@ -31,6 +31,7 @@ class LLMParser:
                 model=self.model,
                 temperature=0,
                 max_tokens=2048,
+                response_format=self._resume_response_format(),
                 messages=[
                     {"role": "system", "content": self._build_prompt()},
                     {"role": "user", "content": truncated},
@@ -48,7 +49,7 @@ class LLMParser:
             try:
                 data = json.loads(content)
             except json.JSONDecodeError:
-                logger.exception("LLM returned invalid JSON")
+                logger.warning("LLM returned empty or invalid JSON for resume parsing")
                 return ResumeAST()
 
             try:
@@ -74,6 +75,7 @@ class LLMParser:
                 model=self.model,
                 temperature=0,
                 max_tokens=2048,
+                response_format=self._experience_response_format(),
                 messages=[
                     {"role": "system", "content": prompt},
                     {"role": "user", "content": truncated},
@@ -96,9 +98,7 @@ class LLMParser:
                     return [Experience(**item) for item in experience_list]
                 return []
             except (json.JSONDecodeError, ValidationError):
-                logger.exception(
-                    "LLM returned invalid JSON or failed schema validation for experience"
-                )
+                logger.warning("LLM returned invalid JSON or an invalid experience schema")
                 return []
 
         except Exception:
@@ -113,10 +113,11 @@ class LLMParser:
                 model=self.model,
                 temperature=0,
                 max_tokens=1024,
+                response_format=self._skills_response_format(),
                 messages=[
                     {
                         "role": "system",
-                        "content": 'You are an expert technical recruiter. Your task is to extract all key technical skills, frameworks, and tools from the following job description. Focus on concrete technologies and methodologies. Exclude generic soft skills like "communication" or "teamwork". Return ONLY a valid JSON array of strings. For example: ["Python", "AWS", "Docker", "Kubernetes", "CI/CD"]. Do not return anything else.',
+                        "content": 'You are an expert technical recruiter. Extract key technical skills, frameworks, and tools from the job description. Exclude generic soft skills such as "communication" and "teamwork". Return ONLY this JSON object: {"skills": ["Python", "AWS", "Docker", "Kubernetes", "CI/CD"]}. Use an empty array when no technical skills are present.',
                     },
                     {"role": "user", "content": truncated},
                 ],
@@ -128,8 +129,8 @@ class LLMParser:
                 if match:
                     content = match.group(1).strip()
             data = json.loads(content)
-            if isinstance(data, list):
-                return [str(item) for item in data]
+            if isinstance(data, dict) and isinstance(data.get("skills"), list):
+                return [str(item) for item in data["skills"]]
             return []
         except Exception:
             logger.exception("Groq API error while extracting JD skills")
@@ -152,6 +153,63 @@ Rules:
 - Return an empty array `[]` for the "experience" key if no experience is found.
 - One object per distinct employer/role.
 """
+
+    @staticmethod
+    def _nullable_string_schema() -> dict:
+        return {"anyOf": [{"type": "string"}, {"type": "null"}]}
+
+    def _resume_response_format(self) -> dict:
+        nullable = self._nullable_string_schema()
+        education = {
+            "type": "object",
+            "properties": {
+                "degree": nullable, "school": nullable,
+                "start_date": nullable, "end_date": nullable,
+            },
+            "required": ["degree", "school", "start_date", "end_date"],
+            "additionalProperties": False,
+        }
+        schema = {
+            "type": "object",
+            "properties": {
+                "name": nullable, "email": nullable, "phone": nullable,
+                "education": {"type": "array", "items": education},
+                "experience": {"type": "array", "items": {"type": "object", "properties": {}, "additionalProperties": False}},
+                "skills": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["name", "email", "phone", "education", "experience", "skills"],
+            "additionalProperties": False,
+        }
+        return {"type": "json_schema", "json_schema": {"name": "resume", "strict": True, "schema": schema}}
+
+    def _experience_response_format(self) -> dict:
+        nullable = self._nullable_string_schema()
+        item = {
+            "type": "object",
+            "properties": {
+                "company": nullable, "role": nullable, "start_date": nullable,
+                "end_date": nullable, "description": nullable,
+            },
+            "required": ["company", "role", "start_date", "end_date", "description"],
+            "additionalProperties": False,
+        }
+        schema = {
+            "type": "object",
+            "properties": {"experience": {"type": "array", "items": item}},
+            "required": ["experience"],
+            "additionalProperties": False,
+        }
+        return {"type": "json_schema", "json_schema": {"name": "experience", "strict": True, "schema": schema}}
+
+    @staticmethod
+    def _skills_response_format() -> dict:
+        schema = {
+            "type": "object",
+            "properties": {"skills": {"type": "array", "items": {"type": "string"}}},
+            "required": ["skills"],
+            "additionalProperties": False,
+        }
+        return {"type": "json_schema", "json_schema": {"name": "job_skills", "strict": True, "schema": schema}}
 
     def _build_prompt(self) -> str:
         return """You are an expert resume parser. Your task is to extract structured information from the provided resume text and return it as a valid JSON object. Do NOT extract the 'experience' or 'work history' section; that is handled separately.

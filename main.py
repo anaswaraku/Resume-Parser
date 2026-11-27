@@ -4,7 +4,9 @@ from typing import List, Optional, Annotated
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile, Form
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
+from fastapi.responses import FileResponse
 
 from job_matcher import JobMatchResult, match_job
 from lexer import Lexer
@@ -24,9 +26,19 @@ app = FastAPI(
     description="An API to parse resumes and match them against job descriptions.",
 )
 
+# Allows the standalone HTML page opened with VS Code Live Preview to call this
+# local API. Live Preview may choose a different local port on each run.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origin_regex=r"https?://(127\.0\.0\.1|localhost):\d+",
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 llm_parser = LLMParser(
     api_key=os.getenv("GROQ_API_KEY"),
-    model=os.getenv("LLM_MODEL", "llama3-8b-8192"),
+    model=os.getenv("LLM_MODEL", "openai/gpt-oss-20b"),
 )
 
 SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".txt", ".rtf"}
@@ -137,6 +149,12 @@ def _build_match_result(
 @app.get("/", tags=["Status"])
 def home():
     return {"status": "ok"}
+
+
+@app.get("/ui", include_in_schema=False)
+def user_interface():
+    """Serve the lightweight browser interface without replacing the API status route."""
+    return FileResponse(os.path.join(os.path.dirname(__file__), "static", "index.html"))
 
 
 @app.post("/parse-resume-hybrid", tags=["Parsing"])
