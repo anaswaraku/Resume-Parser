@@ -146,8 +146,15 @@ def _build_match_result(
 # Endpoints
 
 
-@app.get("/", tags=["Status"])
+@app.get("/", include_in_schema=False)
 def home():
+    """Serve the browser workspace at the deployment root."""
+    return FileResponse(os.path.join(os.path.dirname(__file__), "static", "index.html"))
+
+
+@app.get("/health", tags=["Status"])
+def health():
+    """Lightweight health endpoint used by the browser workspace and hosting checks."""
     return {"status": "ok"}
 
 
